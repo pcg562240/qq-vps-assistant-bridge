@@ -1,0 +1,231 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+die(){ printf '%s\n' "$*" >&2; exit 2; }
+help(){
+ cat <<'EOF'
+Usage (on the Linux VPS; use sudo except for help):
+  ./qqvps install NAME muse [--production]
+  ./qqvps install NAME dot QQ_PORT ROUTER_PORT
+  ./qqvps pair NAME --confirm-owner-scan [EXISTING_APP_ID]
+  ./qqvps add-worker NAME PUBLIC_KEY_FILE     # MUSE only
+  ./qqvps dot-tunnel NAME TUNNEL_ID ORG_ID EXACT_CALLBACK_HOST
+  ./qqvps start NAME --confirm-old-consumer-stopped
+  ./qqvps status NAME
+  ./qqvps stop NAME
+Install deliberately does not start any service. One account/AppID per instance.
+EOF
+}
+[[ ${1:-help} != help && ${1:-help} != --help ]] || { help; exit; }
+[[ $EUID == 0 && "$(uname -s)" == Linux && -d /run/systemd/system ]] || die 'Requires root on a Linux systemd host.'
+cmd=$1; name=${2:-}
+[[ $name =~ ^[a-z][a-z0-9-]{0,14}$ ]] || die 'Invalid instance name.'
+shift 2
+app="/opt/qqvps/$name"; state="/var/lib/qqvps/$name"
+cfg="/etc/qqvps/$name"; unit="qqvps-$name"; user="qv-$name"; poll="qp-$name"
+sd=/etc/systemd/system
+muse_url=https://github.com/pcg562240/qq-bot-muse-bridge.git
+muse_sha=9ce5f24352fb9117931dbb9f5fe7e721c14b5c1a
+dot_url=https://github.com/Arcueid77/dot-qq-bridge.git
+dot_sha=1644cea97def6a27acc2085e008c8284dbd47d44
+exec 9>"/run/lock/$unit.lock"; flock -n 9 || die 'An operation is already running for that instance.'
+install_common(){
+ [[ ! -e $app && ! -e $cfg && ! -e $state ]] || die 'Instance exists. No in-place overwrite.'
+ ! getent passwd "$user" >/dev/null || die 'Reserved user already exists; no reuse.'
+ ! getent group "$user" >/dev/null || die 'Reserved group already exists; no reuse.'
+ ! getent passwd "$poll" >/dev/null || die 'Reserved worker user already exists.'
+ for f in "$sd/$unit.service" "$sd/$unit-router.service" "$sd/$unit-tunnel.service"; do
+  [[ ! -e "$f" ]] || die "Existing systemd unit: $f"
+ done
+ command -v git >/dev/null || die 'Install git first.'
+ command -v python3 >/dev/null || die 'Install python3 first.'
+}
+fetch_source(){
+ git init -q "$app/upstream"
+ git -C "$app/upstream" remote add origin "$1"
+ git -C "$app/upstream" fetch -q --depth=1 origin "$2"
+ git -C "$app/upstream" checkout -q --detach FETCH_HEAD
+ [[ "$(git -C "$app/upstream" rev-parse HEAD)" == "$2" ]] || die 'Code revision did not match.'
+ chmod -R a+rX "$app/upstream"
+}
+unit_file(){
+  local suffix=$1 description=$2 command=$3 after=${4:-network-online.target}
+  local next; next=$(mktemp "$sd/.$unit.tmp.XXXXXXXX")
+  cat >"$next" <<EOF
+[Unit]
+Description=$description
+Wants=network-online.target
+After=$after
+StartLimitIntervalSec=300
+StartLimitBurst=4
+
+[Service]
+User=$user
+Group=$user
+WorkingDirectory=$app/upstream
+Environment=HOME=$state
+ExecStart=$command
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=45
+UMask=0007
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=$state
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  chmod 0644 "$next"
+  mv "$next" "$sd/$unit$suffix.service"
+}
+mode_check(){
+ [[ -f "$cfg/mode" ]] || die 'Instance is not fully installed.'
+ mode=$(<"$cfg/mode")
+}
+muse_start(){
+ python3 - "$state" <<'PY'
+import json,os,stat,sys,tempfile
+from pathlib import Path
+p=Path(sys.argv[1])
+b=p/"private/binding.json"
+fd=os.open(b,os.O_RDONLY|os.O_NOFOLLOW)
+with os.fdopen(fd) as f:
+ st=os.fstat(f.fileno())
+ assert stat.S_ISREG(st.st_mode) and stat.S_IMODE(st.st_mode)==0o600 and st.st_size<4096
+ doc=json.load(f)
+owner=doc["user_openid"]
+assert isinstance(owner,str) and owner
+dst=p/"bridge-config/owner.json"
+assert not dst.exists() or json.loads(dst.read_text())=={"user_openid":owner}
+fd,tmp=tempfile.mkstemp(dir=dst.parent,prefix=".owner.")
+try:
+ with os.fdopen(fd,"w") as f: json.dump({"user_openid":owner},f)
+ os.chown(tmp,0,(p/"bridge-config").stat().st_gid)
+ os.chmod(tmp,0o640)
+ os.replace(tmp,dst)
+finally: Path(tmp).unlink(missing_ok=True)
+PY
+ install -o root -g "$user" -m 0640 /dev/null "$state/bridge-config/enabled"
+ systemctl enable --now "$unit.service"
+}
+case "$cmd" in
+ install)
+  mode=${1:-}; [[ $mode == muse || $mode == dot ]] || die 'Select muse or dot.'
+  shift
+  install_common
+  if [[ $mode == muse ]]; then
+   [[ $# -eq 0 || ( $# -eq 1 && "$1" == --production ) ]] || die 'Unexpected install arguments.'
+   test "$(python3 -c 'import sys;print(sys.version_info >= (3,11))')" = True || die 'Python 3.11+ is required.'
+  else
+   [[ $# == 2 && $1 =~ ^[0-9]{4,5}$ && $2 =~ ^[0-9]{4,5}$ && $1 != "$2" ]] || die 'Supply two distinct local ports.'
+   for port in "$@"; do (( 10#$port >= 1024 && 10#$port <= 65535 )) || die 'Invalid port.'; done
+   node=$(command -v node) && npm=$(command -v npm) || die 'Install Node 24.15–24.x and npm first.'
+   [[ "$node" == /usr/* || "$node" == /opt/* ]] || die 'Node must be in a service-readable system path under /usr or /opt.'
+   "$node" -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(!(a===24&&b>=15));' || die 'Node 24.15–24.x required.'
+  fi
+  install -d -m 0755 /opt/qqvps /var/lib/qqvps "$app" "$state"
+  install -d -m 0750 "$cfg"
+  useradd --system --user-group --home-dir "$state/private" --no-create-home --shell /usr/sbin/nologin "$user"
+  install -d -o "$user" -g "$user" -m 0700 "$state/private"
+  if [[ $mode == muse ]]; then
+   useradd --system -g "$user" -d "$state/poll" --no-create-home -s /bin/sh "$poll"
+   install -d -o "$user" -g "$user" -m 0700 "$state/log"
+   install -d -o "$user" -g "$user" -m 2770 "$state/queue"
+   install -o "$user" -g "$user" -m 0660 /dev/null "$state/queue/bridge.db"
+   install -d -m 0755 "$state/poll" "$app/adapter"
+   install -d -o root -g "$user" -m 0750 "$state/bridge-config"
+   install -d -o root -g "$user" -m 0750 "$state/poll/.ssh"
+   install -m 0644 "$here"/muse/*.py "$app/adapter/"
+   fetch_source "$muse_url" "$muse_sha"
+   ln -s "$state/log" "$app/upstream/hidden_files"
+   python3 -m venv "$app/venv" || die 'Install the matching python3-venv package before retrying.'
+   "$app/venv/bin/python" -m pip install --only-binary=:all: -r "$app/upstream/requirements.txt" 'aiohttp==3.14.5'
+   "$app/venv/bin/python" -m pip check
+   chmod -R a+rX "$app"
+   [[ $# == 0 ]] && flag=1 || flag=0
+   printf '%s\n' "$flag" >"$state/sandbox"; chmod 0644 "$state/sandbox"
+   unit_file '' 'Private owner-only QQ gateway' "$app/venv/bin/python -E -s -B $app/adapter/launch.py $state $app/upstream"
+  else
+   fetch_source "$dot_url" "$dot_sha"
+   ( cd "$app/upstream"; "$npm" ci --omit=dev --ignore-scripts --no-audit --no-fund; "$npm" run check )
+   chmod -R a+rX "$app"
+   install -d -o "$user" -g "$user" -m 0700 "$state/private/"{qq,tunnel} "$state/db" "$state/locks"
+   printf '%s\n%s\n%s\n' "$node" "$1" "$2" >"$cfg/dot-parameters"
+   install -m 0644 "$here/scripts/dot_config.py" "$app/dot_config.py"
+  fi
+  printf '%s\n' "$mode" >"$cfg/mode"
+  systemctl daemon-reload
+  printf 'installed=%s mode=%s service_started=no\n' "$name" "$mode"
+ ;;
+ pair)
+  mode_check; [[ ${1:-} == --confirm-owner-scan ]] || die 'Owner approval for official scan and credential persistence is required.'
+  shift; [[ $# -le 1 ]] || die 'Invalid arguments.'
+  if [[ $mode == muse ]]; then
+   [[ $# == 0 ]] || die 'MUSE mode does not take an AppID in this command.'
+   runuser -u "$user" -- "$app/venv/bin/python" -E -s -B "$app/adapter/pair.py" "$state/private" --confirm-owner-scan
+  else
+   read -r node <"$cfg/dot-parameters"
+   if [[ $# == 1 && $1 =~ ^[0-9]{5,32}$ ]]; then
+    runuser -u "$user" -- env QQ_CREDENTIAL_DIRECTORY="$state/private/qq" QQ_APP_ID="$1" "$node" "$app/upstream/scripts/qq-authorize-persistent.js" --confirm-official-scan --confirm-scanner-is-owner --confirm-save-qq-credentials
+   elif [[ $# == 0 ]]; then
+    runuser -u "$user" -- env QQ_CREDENTIAL_DIRECTORY="$state/private/qq" "$node" "$app/upstream/scripts/qq-enroll-persistent.js" --confirm-official-scan --confirm-scanner-is-owner --confirm-save-qq-credentials --confirm-select-existing-app-after-scan
+   else die 'Invalid AppID.'; fi
+  fi
+ ;;
+ add-worker)
+  mode_check; [[ $mode == muse && $# == 1 && -f $1 ]] || die 'Provide an Ed25519 public key file for a MUSE instance.'
+  ssh-keygen -l -f "$1" >/dev/null || die 'Invalid OpenSSH public key.'
+  read -r algorithm public _ <"$1"
+  [[ $algorithm == ssh-ed25519 && $public =~ ^[A-Za-z0-9+/=]+$ ]] || die 'Ed25519 keys only.'
+  f="$state/poll/.ssh/authorized_keys"
+  [[ ! -e $f ]] || die 'An authorized key already exists. No automatic overwrite.'
+  printf 'restrict,command="/usr/bin/timeout 15s /usr/bin/python3 -E -s -B %s/adapter/entry.py %s" %s %s\n' "$app" "$name" "$algorithm" "$public" >"$f"
+  chown root:"$user" "$f"; chmod 0640 "$f"
+  printf 'MUSE SSH user: %s (forced command, no shell)\n' "$poll"
+ ;;
+ dot-tunnel)
+  mode_check; [[ $mode == dot && $# == 3 ]] || die 'Supply original or new authorized Tunnel ID, org ID and verified callback hostname.'
+  [[ -t 0 ]] || die 'Run in your own terminal to enter the restricted runtime key.'
+  tc=$(command -v tunnel-client) || die 'Install official tunnel-client under /usr or /opt.'
+  [[ $tc == /usr/* || $tc == /opt/* ]] || die 'Tunnel client must be in a service-readable system path under /usr or /opt.'
+  readarray -t params <"$cfg/dot-parameters"
+  runuser -u "$user" -- python3 -B "$app/dot_config.py" "$state" "${params[1]}" "${params[2]}" "$@"
+  unit_file '' 'Private Dot QQ backend' "${params[0]} --env-file=$state/private/qq.env $app/upstream/scripts/qq-service.js --run --confirm-persistent-service"
+  unit_file '-router' 'Private Dot QQ router' "${params[0]} --env-file=$state/private/router.env $app/upstream/scripts/run-tunnel-router.js --confirm-live" "network-online.target $unit.service"
+  unit_file '-tunnel' 'Outbound private Dot tunnel' "$tc run --profile-file=$state/private/tunnel/profile.yaml" "network-online.target $unit-router.service"
+  systemctl daemon-reload
+ ;;
+ start)
+  mode_check
+  [[ $# == 1 && $1 == --confirm-old-consumer-stopped ]] || die 'Confirm no other host is connected with this AppID.'
+  if [[ $mode == muse ]]; then muse_start
+  else
+   [[ -f "$state/private/tunnel/profile.yaml" && -f "$sd/$unit-tunnel.service" ]] || die 'Run dot-tunnel first.'
+   systemctl enable --now "$unit.service" "$unit-router.service" "$unit-tunnel.service"
+  fi
+ ;;
+ status)
+  mode_check
+  systemctl show "$unit.service" --property=ActiveState,SubState,UnitFileState,NRestarts
+  if [[ $mode == dot ]]; then
+   for suffix in router tunnel; do systemctl show "$unit-$suffix.service" -p ActiveState -p NRestarts; done
+  else
+   journalctl -q -u "$unit.service" -n 80 --no-pager -o cat | grep -E '^qq_gateway_ready$|^qq_send_needs_check$' | tail -6 || true
+  fi
+ ;;
+ stop)
+  mode_check
+  if [[ $mode == muse ]]; then
+   rm -f -- "$state/bridge-config/enabled"
+   systemctl disable --now "$unit.service"
+  else
+   systemctl disable --now "$unit-tunnel.service" "$unit-router.service" "$unit.service"
+  fi
+  echo 'Services stopped; credentials, databases and config retained.'
+ ;;
+ *) die 'Unknown command. Run ./qqvps help.';;
+esac
