@@ -16,6 +16,8 @@ sudo ./wechat/wxvps status
 sudo ./wechat/wxvps start --confirm-old-consumer-stopped
 ```
 
+安装会先验证 Python venv、下载依赖，再创建服务账户和目录。普通安装错误会回退本次创建的资源，可修复原因后用原命令重试；如果断电、被强制终止或提示清理不完整，先检查残留，安装器不会覆盖现有实例。扫码前还应让 MUSE 通过受限 SSH 运行 `status`，返回 `standby` 才表示密钥、主机校验和入口已经跑通。
+
 新二维码和一次性短语只给扫码本人，不发布原始会话、QR 句柄或 JSON。本人扫码并确认，在打开的机器人私聊原样发一次短语。只扫码不算绑定完成。成功后移除暂存二维码。过期且确认没扫时，管理员可在等待进程退出且没有新会话/主人文件后归档这次的 pair-attempt.json / pair-qr.png，再新建二维码。已扫码但状态不明时不要盲重试、不要重启旧轮询。安装器校验[上游固定提交](https://github.com/gfydfhcf/wechat-ilink-muse-bridge/tree/f74de4254d52631a36f045caeb2775a2f6e00710)和源码 SHA-256，保留上游许可证。
 
 ## 配置 MUSE 一份回复任务
