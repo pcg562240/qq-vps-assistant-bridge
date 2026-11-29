@@ -17,3 +17,7 @@
 6. 看一次 `qqvps status NAME`，再从 QQ 发一条测试。必须同时验证：Tunnel 有成功轮询，主人订阅有效，实际 QQ 消息唤醒的是当前 Dot，手机只收到一条。后续复查订阅有没有按平台的 `refreshBefore` 续期。可对照 [公开 Dots 驱动部署说明](https://github.com/Arcueid77/dot-qq-bridge/blob/1644cea97def6a27acc2085e008c8284dbd47d44/docs/deployment.md)。
 
 连接出问题时不要重发已进入结果不明状态的消息。回滚先暂停本次新增的订阅，确认回复已停，再 `qqvps stop NAME`；保留原来的绑定和数据库，不删旧生产桥的任何文件。
+
+## QQ 图片与附件
+
+固定的 Dots 上游提供 get_qq_attachment 和 reply_qq_media，见[上游同版本说明](https://github.com/Arcueid77/dot-qq-bridge/blob/1644cea97def6a27acc2085e008c8284dbd47d44/docs/configuration.md)。公共安装沿用上游实现，附件上限请按上游 5 MiB 说明，不套用 MUSE 或个人定制实例的 20 MB。部署后刷新并核对工具目录，在本人私聊发两张小图加问题，按顺序取图后只回复一次。本公开安装器未做全新机器的真号图文验收。不同事件名的旧生产插件不能直接混换。

@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+help(){
+ cat <<'USAGE'
+Usage on Linux systemd, with sudo:
+  wechat/wxvps install WORKER_PUBLIC_KEY
+  wechat/wxvps pair --confirm-old-consumer-stopped   # private terminal
+  wechat/wxvps start --confirm-old-consumer-stopped
+  wechat/wxvps status
+  wechat/wxvps stop
+One independent MUSE WeChat account; no QQ or proactive activation.
+USAGE
+}
+[[ ${1:-help} != help && ${1:-help} != --help ]] || { help; exit; }
+die(){ echo "$*" >&2; exit 2; }
+[[ $EUID == 0 && $(uname -s) == Linux && -d /run/systemd/system ]] || die 'Requires Linux systemd and root.'
+action=$1; shift
+app=/opt/muse-wechat/bridge
+state=/var/lib/muse-wechat
+etc=/etc/muse-wechat
+worker=/var/lib/muse-wechat-worker
+unit=muse-wechat-vps.service
+pair_unit=muse-wechat-pair.service
+py=$app/venv/bin/python
+exec 9>/run/lock/muse-wechat-vps.lock
+flock -n 9 || die 'Another operator action is running.'
+flag(){
+ local file=$1 value=$2 f
+ f=$(mktemp "$etc/.control.XXXXXXXX")
+ printf '%s\n' "$value" >"$f"
+ chmod 0644 "$f"; mv -T "$f" "$file"
+}
+case "$action" in
+install)
+ [[ $# == 1 && -f $1 ]] || die 'Supply a dedicated Ed25519 public key file.'
+ ssh-keygen -l -f "$1" >/dev/null || die 'Invalid public key.'
+ read -r alg key _ < "$1"
+ [[ $alg == ssh-ed25519 && $key =~ ^[A-Za-z0-9+/=]+$ ]] || die 'Ed25519 keys only.'
+ for p in /opt/muse-wechat "$state" "$etc" "$worker" "/etc/systemd/system/$unit"; do
+  [[ ! -e $p && ! -L $p ]] || die 'Instance already exists; no overwrite.'
+ done
+ for user in musewxd musewxprod; do ! getent passwd "$user" >/dev/null || die 'Reserved account exists.'; done
+ ! getent group musewxprod >/dev/null || die 'Reserved group exists.'
+ for tool in git python3 sha256sum systemd-analyze; do
+  command -v "$tool" >/dev/null || die "Missing prerequisite: $tool."
+ done
+ scratch=$(mktemp -d)
+ made_group=0 made_daemon=0 made_worker=0 made_app=0 made_state=0
+ made_etc=0 made_worker_dir=0 made_unit=0 installed=0
+ cleanup_install(){
+  local rc=$? cleanup_failed=0
+  trap - EXIT HUP INT TERM
+  set +e
+  if (( ! installed )); then
+   # Only undo resources created by this invocation; nothing has been started.
+   if (( made_unit )); then
+    rm -f -- "/etc/systemd/system/$unit" || cleanup_failed=1
+    systemctl daemon-reload || cleanup_failed=1
+   fi
+   if (( made_worker )); then userdel musewxprod || cleanup_failed=1; fi
+   if (( made_daemon )); then userdel musewxd || cleanup_failed=1; fi
+   if (( made_group )); then groupdel musewxprod || cleanup_failed=1; fi
+   if (( made_worker_dir )); then rm -rf -- "$worker" || cleanup_failed=1; fi
+   if (( made_state )); then rm -rf -- "$state" || cleanup_failed=1; fi
+   if (( made_etc )); then rm -rf -- "$etc" || cleanup_failed=1; fi
+   if (( made_app )); then rm -rf -- /opt/muse-wechat || cleanup_failed=1; fi
+  fi
+  rm -rf -- "$scratch" || cleanup_failed=1
+  if (( cleanup_failed )); then
+   echo 'Cleanup incomplete. Inspect the installation paths before retrying.' >&2
+   if (( ! rc )); then rc=1; fi
+  fi
+  exit "$rc"
+ }
+ trap cleanup_install EXIT
+ trap 'exit 129' HUP
+ trap 'exit 130' INT
+ trap 'exit 143' TERM
+ rev=f74de4254d52631a36f045caeb2775a2f6e00710
+ git -C "$scratch" init --quiet
+ git -C "$scratch" fetch --quiet --depth 1 https://github.com/gfydfhcf/wechat-ilink-muse-bridge.git "$rev"
+ [[ $(git -C "$scratch" rev-parse FETCH_HEAD) == "$rev" ]] || die 'Wrong upstream revision.'
+ git -C "$scratch" show FETCH_HEAD:ilink.py >"$scratch/upstream-ilink.py"
+ echo "07b78362ee23983f4338bc9c016b7a7babcab2acab4dd2a1e5ae9bdc6de65cdf  $scratch/upstream-ilink.py" | sha256sum -c -
+ git -C "$scratch" show FETCH_HEAD:LICENSE >"$scratch/UPSTREAM-LICENSE"
+ # Download before changing system state. Build the real venv at its final
+ # absolute path (moving a venv can break entry-point shebangs).
+ if ! python3 -m venv "$scratch/preflight"; then
+  die 'Python venv unavailable. Install the distribution venv package and retry.'
+ fi
+ "$scratch/preflight/bin/python" -m pip download --only-binary=:all: --dest "$scratch/wheels" 'cryptography>=44,<51' 'segno>=1.6,<2'
+ groupadd --system musewxprod
+ made_group=1
+ useradd --system --gid musewxprod --no-create-home --home-dir "$state" --shell /usr/sbin/nologin musewxd
+ made_daemon=1
+ useradd --system --gid musewxprod --no-create-home --home-dir "$worker" --shell /bin/sh musewxprod
+ made_worker=1
+ mkdir -m 0755 /opt/muse-wechat; made_app=1
+ mkdir -m 0755 "$etc"; made_etc=1
+ mkdir -m 0700 "$state"; made_state=1
+ mkdir -m 0750 "$worker"; made_worker_dir=1
+ install -d -m 0755 "$app"
+ install -d -o musewxd -g musewxprod -m 0700 "$state" "$state/ilink" "$state/ilink/media"
+ install -d -o root -g musewxprod -m 0750 "$worker" "$worker/.ssh"
+ for f in "$here"/*_candidate.py "$here"/adapter_fixture.py; do
+  [[ ${f##*/} != test_* ]] || continue
+  install -m 0644 "$f" "$app/"
+ done
+ install -m 0644 "$scratch/upstream-ilink.py" "$scratch/UPSTREAM-LICENSE" "$app/"
+ python3 -m venv "$app/venv"
+ "$py" -m pip install --no-index --find-links "$scratch/wheels" --only-binary=:all: 'cryptography>=44,<51' 'segno>=1.6,<2'
+ chmod -R a+rX "$app/venv"
+ printf 'restrict,command="/usr/bin/timeout 40s %s -B %s/entry_candidate.py" %s %s\n' "$py" "$app" "$alg" "$key" >"$worker/.ssh/authorized_keys"
+ chown root:musewxprod "$worker/.ssh/authorized_keys"; chmod 0640 "$worker/.ssh/authorized_keys"
+ systemd-analyze verify "$here/$unit"
+ ( set -o noclobber; : >"/etc/systemd/system/$unit" )
+ made_unit=1
+ install -m 0644 "$here/$unit" "/etc/systemd/system/$unit"
+ systemctl daemon-reload
+ SSH_ORIGINAL_COMMAND=status runuser -u musewxprod -- "$py" -B "$app/entry_candidate.py"
+ installed=1
+ echo 'Installed and inactive. SSH worker: musewxprod. Verify host key before connecting.'
+ ;;
+pair)
+ [[ $# == 1 && $1 == --confirm-old-consumer-stopped && -t 1 ]] || die 'Use a private terminal and confirm the old receiver is stopped.'
+ ! systemctl -q is-active "$unit" && ! systemctl -q is-active "$pair_unit" || die 'A receiver is already active.'
+ [[ ! -e "$etc/live-enabled" && ! -e "$state/ilink/session.json" && ! -e "$state/ilink/owner.json" && ! -e "$state/ilink/pair-attempt.json" ]] || die 'Existing pairing state. Reconcile privately before creating a new QR.'
+ output=$(mktemp -d /tmp/wxvps-pair.XXXXXXXX)
+ flag "$etc/pair-until" "$(( $(date +%s)+480 ))"
+ if ! runuser -u musewxd -- "$py" -B "$app/pair_operator_candidate.py" begin >"$output/attempt.json"; then
+  rm -f "$etc/pair-until"; rm -rf "$output"; die 'QR generation failed.'
+ fi
+ systemctl reset-failed "$pair_unit" 2>/dev/null || true
+ systemd-run --quiet --unit="$pair_unit" --property=User=musewxd --property=Group=musewxprod --property=UMask=0077 --property=NoNewPrivileges=yes --property=RuntimeMaxSec=510 "$py" -B "$app/pair_operator_candidate.py" wait
+ "$py" - "$output" "$state" <<'PY'
+import json,pathlib,shutil,sys,segno
+p,s=map(pathlib.Path,sys.argv[1:])
+a=json.loads((p/'attempt.json').read_text())
+if a['qr_kind']=='url':
+    segno.make_qr(a['qr_url']).save(p/'scan.png',scale=10,border=4)
+elif a['qr_kind']=='png':
+    shutil.copyfile(s/'ilink'/'pair-qr.png',p/'scan.png')
+else:
+    raise SystemExit('Unknown QR format')
+(p/'attempt.json').unlink()
+print(f"Private QR file: {p/'scan.png'}")
+print("After scanning and confirming, send this phrase in the robot's private chat: "+a['challenge'])
+PY
+ ;;
+start)
+ [[ $# == 1 && $1 == --confirm-old-consumer-stopped ]] || die 'Confirm the old receiver is stopped.'
+ ! systemctl -q is-active "$pair_unit" || die 'Pairing still running.'
+ for f in session.json owner.json; do
+  [[ -s $state/ilink/$f && ! -L $state/ilink/$f && $(stat -c '%U:%a' "$state/ilink/$f") == musewxd:600 ]] || die 'Owner verified session is required.'
+ done
+ [[ ! -e $state/ilink/pair-attempt.json ]] || die 'Pairing is not complete.'
+ rm -f -- "$etc/pair-until"
+ # The published passive workflow never opens the proactive send path.
+ flag "$etc/scheduled-not-before" 253402300799
+ flag "$etc/live-enabled" enabled
+ if ! systemctl enable --now "$unit"; then rm -f "$etc/live-enabled"; systemctl disable --now "$unit" || true; exit 1; fi
+ for ((i=0;i<10;i++)); do
+  [[ -S /run/muse-wechat/worker.sock ]] && systemctl -q is-active "$unit" && exit 0
+  sleep 1
+ done
+ rm -f -- "$etc/live-enabled"; systemctl disable --now "$unit" || true
+ die 'Service did not create its private socket.'
+ ;;
+status)
+ [[ $# == 0 ]] || die 'No arguments accepted.'
+ systemctl show "$unit" -p ActiveState -p UnitFileState -p NRestarts
+ SSH_ORIGINAL_COMMAND=status runuser -u musewxprod -- "$py" -B "$app/entry_candidate.py"
+ journalctl -u "$pair_unit" -o cat -n 12 --no-pager | grep -Ex 'owner_verified|unsupported_status|expired|canceled|pair_window_closed|pairing_failed|already_bound|unexpected' || true
+ ;;
+stop)
+ [[ $# == 0 ]] || die 'No arguments accepted.'
+ rm -f -- "$etc/live-enabled" "$etc/pair-until"
+ if systemctl -q is-active "$pair_unit"; then systemctl stop "$pair_unit"; fi
+ systemctl disable --now "$unit"
+ ;;
+*) help; exit 2;;
+esac

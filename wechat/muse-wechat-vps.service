@@ -1,0 +1,43 @@
+[Unit]
+Description=MUSE owner-only WeChat bridge
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/muse-wechat/live-enabled
+ConditionPathExists=/var/lib/muse-wechat/ilink/session.json
+ConditionPathExists=/var/lib/muse-wechat/ilink/owner.json
+StartLimitIntervalSec=10min
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=musewxd
+Group=musewxprod
+UMask=0077
+StateDirectory=muse-wechat
+StateDirectoryMode=0700
+RuntimeDirectory=muse-wechat
+RuntimeDirectoryMode=0750
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/muse-wechat/bridge/venv/bin/python -B /opt/muse-wechat/bridge/supervisor_candidate.py
+Restart=on-failure
+RestartSec=8
+RestartPreventExitStatus=78
+TimeoutStopSec=20
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TasksMax=30
+MemoryHigh=115M
+MemoryMax=150M
+LimitFSIZE=32M
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target
