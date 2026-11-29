@@ -25,3 +25,12 @@
 - 只观察时真实 QQ 回一次；然后 watcher 打开后用另一个普通消息确认只回一次。
 - 暂停 watcher，仅由每分钟任务接住新消息；不要测试通过后忘记恢复 watcher。若认领后中断，等 120 秒租期结束再由下一个周期接手。
 - Watcher 不稳定：停它，继续每分钟任务。需要停全桥：先暂停生产者并等在途完成，再 `sudo ./qqvps stop NAME`，它不删除文件。出现 `qq_send_needs_check` 先核对，不直接重发。VPS 重启后的验证单独安排。
+
+## QQ 图文（仅绑定本人 C2C）
+
+无需前缀。一条 QQ 消息内最多取 4 张有序 PNG/JPEG 预览，每张原图输入上限 20,000,000 字节，并有像素和解码限制。MUSE 看真实 JPEG 预览后回一条文字；不提供回传原图、群聊或主动消息。手机分开点发送产生的独立消息，不保证自动合并。
+
+1. 先让原 MUSE watcher 和轮询（如有）支持相同的图文流程，备份定义，不增加另一份消费任务。新版安装默认关闭取图。已安装旧版不要覆盖运行中文件，本版本不含原地自动升级。
+2. VPS 执行 sudo ./qqvps vision NAME on。只对 acquired 的消息调用受限 SSH 命令 read_reply_images，stdin 为 {"msg_id":"…","token":"…"}。ok 返回 images（index 从 1 计、mime_type、Base64 data）、image_count 和 images_omitted。实际把图像输入模型，缺图说明、不能猜；image_count=0 或 not_enabled 走原文字流程；lease_lost 不再写回。
+3. 合并生成一条并沿用 finish_reply 和原去重逻辑。先测文字，再发两张非敏感图加问题，核对模型答对、手机只收到一次。停用运行 sudo ./qqvps vision NAME off；不用重启。
+4. MUSE 微信与 QQ 可独立部署，见[微信 VPS 接入](wechat.md)。

@@ -1,5 +1,5 @@
-"""Narrow reviewed upstream daemon to verified-owner plain-text C2C."""
-import json,logging,os,sys,time
+"""Narrow reviewed upstream daemon to verified-owner C2C text and optional image previews."""
+import asyncio,json,logging,os,sys,time
 from pathlib import Path
 import generation as lease
 
@@ -11,6 +11,10 @@ if not owner or not (root/"bridge-config/enabled").is_file():
 os.environ["QQBOT_DB_PATH"]=str(root/"queue/bridge.db")
 sys.path.insert(0,str(upstream))
 import daemon
+import vision_claim
+import vision_receive
+preview_root = Path("/run") / f"qqvps-{root.name}-vision"
+vision_gate = root/"bridge-config/vision-enabled"
 daemon.log.setLevel(logging.ERROR)
 logging.root.setLevel(logging.ERROR)
 logging.getLogger("botpy").setLevel(logging.CRITICAL)
@@ -18,9 +22,21 @@ class OwnerBridge(daemon.Bridge):
     def __init__(self,*a,**k):
         super().__init__(*a,**k)
         self.db.execute(lease.SCHEMA)
+        self.db.execute(vision_claim.SCHEMA)
+        self.vision_lock=asyncio.Lock()
+        self.vision_active=set()
     def _enqueue(self,scene,msg_id,openid,author_id,content,raw):
         if scene!="c2c" or openid!=owner or not isinstance(content,str) or not content.strip(): return False
         return daemon.store.record_inbound(self.db,msg_id,scene,openid,content)
+    async def on_c2c_message_create(self, message):
+        mid=getattr(message,"id",None)
+        if getattr(message.author,"user_openid",None)!=owner or not isinstance(mid,str) or not 0<len(mid)<=256:
+            return
+        caption=getattr(message,"content",None) or ""
+        if await vision_receive.ingest(self.db, owner, mid, caption, getattr(message,"attachments",[]) or [],
+                  self.vision_lock,self.vision_active,root=preview_root,gate=lambda:vision_receive.active(vision_gate)):
+            return
+        self._enqueue("c2c",mid,owner,owner,caption,None)
     async def on_group_at_message_create(self, message): return None
     async def _send_one(self,row):
         if row["scene"]!="c2c" or row["openid"]!=owner:

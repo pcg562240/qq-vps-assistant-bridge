@@ -11,3 +11,11 @@ __pycache__/
 *credentials*.json
 binding.json
 qr.png
+
+scan.png
+owner.json
+session.json
+contacts.json
+pair-attempt.json
+pair-qr.png
+upstream-ilink.py

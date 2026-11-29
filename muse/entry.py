@@ -3,14 +3,15 @@ import contextlib,json,os,re,sqlite3,sys,time
 from pathlib import Path
 import generation as g
 import queue_wait as w
+import vision_claim
 INSTANCE=re.compile(r"[a-z][a-z0-9-]{0,14}")
 def main(root,cmd,stdin=sys.stdin.buffer):
-    if cmd not in {"list_pending","wait_pending","claim_reply","finish_reply"}:
+    if cmd not in {"list_pending","wait_pending","claim_reply","finish_reply","read_reply_images"}:
         return 64,{"status":"denied"}
     owner=json.loads((root/"bridge-config/owner.json").read_text())["user_openid"]
     if not isinstance(owner,str) or not owner:
         raise ValueError()
-    mode="ro" if cmd in {"list_pending","wait_pending"} else "rw"
+    mode="ro" if cmd in {"list_pending","wait_pending","read_reply_images"} else "rw"
     db_path=root/"queue/bridge.db"
     with contextlib.closing(sqlite3.connect(db_path.as_uri()+"?mode="+mode,uri=True,timeout=.4,isolation_level=None)) as db:
         if mode=="ro":
@@ -26,6 +27,17 @@ def main(root,cmd,stdin=sys.stdin.buffer):
             if len(raw)>8192: raise ValueError()
             return 0,w.wait(db,owner,w.parse(raw),root/"bridge-config/enabled")
         data=json.loads(raw)
+        if cmd=="read_reply_images":
+            import stat
+            gate=root/"bridge-config/vision-enabled"
+            try:
+                fs=gate.lstat()
+                if not stat.S_ISREG(fs.st_mode) or fs.st_uid!=0 or fs.st_mode&0o022 or fs.st_size!=8 or gate.read_bytes()!=b"enabled\n":
+                    return 69,{"status":"not_enabled"}
+            except OSError:
+                return 69,{"status":"not_enabled"}
+            result=vision_claim.get(db,Path("/run")/f"qqvps-{root.name}-vision",owner,data)
+            return {"denied":65,"lease_lost":68,"queue_unavailable":70}.get(result["status"],0),result
         target={"msg_id"} if cmd=="claim_reply" else {"msg_id","token","text"}
         if type(data) is not dict or data.keys()!=target: raise ValueError()
         if cmd=="claim_reply":

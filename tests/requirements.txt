@@ -1,2 +1,4 @@
 cryptography>=41,<51
 segno>=1.6,<2
+
+Pillow>=12.2,<13

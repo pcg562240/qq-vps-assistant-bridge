@@ -12,6 +12,7 @@ Usage (on the Linux VPS; use sudo except for help):
   ./qqvps add-worker NAME PUBLIC_KEY_FILE     # MUSE only
   ./qqvps dot-tunnel NAME TUNNEL_ID ORG_ID EXACT_CALLBACK_HOST
   ./qqvps start NAME --confirm-old-consumer-stopped
+  ./qqvps vision NAME on|off                  # MUSE only
   ./qqvps status NAME
   ./qqvps stop NAME
 Install deliberately does not start any service. One account/AppID per instance.
@@ -51,6 +52,10 @@ fetch_source(){
 }
 unit_file(){
   local suffix=$1 description=$2 command=$3 after=${4:-network-online.target}
+  local vision_runtime=''
+  if [[ ${mode:-} == muse && -z $suffix ]]; then
+   vision_runtime=$'RuntimeDirectory='"$unit-vision"$'\nRuntimeDirectoryMode=0750'
+  fi
   local next; next=$(mktemp "$sd/.$unit.tmp.XXXXXXXX")
   cat >"$next" <<EOF
 [Unit]
@@ -75,6 +80,7 @@ PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=$state
+$vision_runtime
 
 [Install]
 WantedBy=multi-user.target
@@ -143,7 +149,7 @@ case "$cmd" in
    fetch_source "$muse_url" "$muse_sha"
    ln -s "$state/log" "$app/upstream/hidden_files"
    python3 -m venv "$app/venv" || die 'Install the matching python3-venv package before retrying.'
-   "$app/venv/bin/python" -m pip install --only-binary=:all: -r "$app/upstream/requirements.txt" 'aiohttp==3.14.5'
+   "$app/venv/bin/python" -m pip install --only-binary=:all: -r "$app/upstream/requirements.txt" 'aiohttp==3.14.5' 'Pillow>=12.2,<13'
    "$app/venv/bin/python" -m pip check
    chmod -R a+rX "$app"
    [[ $# == 0 ]] && flag=1 || flag=0
@@ -208,6 +214,20 @@ case "$cmd" in
    systemctl enable --now "$unit.service" "$unit-router.service" "$unit-tunnel.service"
   fi
  ;;
+ vision)
+  mode_check
+  [[ $mode == muse && $# == 1 ]] || die 'Use vision NAME on|off for MUSE.'
+  gate="$state/bridge-config/vision-enabled"
+  case "$1" in
+   on)
+    [[ -f "$app/adapter/vision_receive.py" ]] && grep -Fxq "RuntimeDirectory=$unit-vision" "$sd/$unit.service" || die 'Install a vision-capable instance first.'
+    next=$(mktemp "$state/bridge-config/.vision.XXXXXXXX")
+    printf 'enabled\n' >"$next"; chown root:"$user" "$next"; chmod 0640 "$next"; mv -T "$next" "$gate"
+    ;;
+   off) rm -f -- "$gate";;
+   *) die 'Use vision NAME on|off.';;
+  esac
+  ;;
  status)
   mode_check
   systemctl show "$unit.service" --property=ActiveState,SubState,UnitFileState,NRestarts

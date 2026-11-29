@@ -1,6 +1,6 @@
 # QQ VPS Assistant Bridge
 
-在自己的 Linux VPS 上保活腾讯官方 QQ 机器人，把**扫码本人的纯文本私聊**交给 **MUSE** 或 **OpenAI Dots**，再回到同一个 QQ 私聊。两种接法可以共用一台 VPS，但各用不同的 AppID、运行用户、队列和凭据。
+在自己的 Linux VPS 上保活腾讯官方 QQ 机器人，把**扫码本人的私聊**交给 **MUSE** 或 **OpenAI Dots**，再回到同一个 QQ 私聊。两种接法可以共用一台 VPS，但各用不同的 AppID、运行用户、队列和凭据。
 
 **给得到了 VPS 操作权限的助理：** 把本仓库地址发给它，说「按 [AGENTS.md](AGENTS.md) 帮我在 VPS 接 QQ，目标用 MUSE／Dots」。助理执行部署、生成扫码入口，扫码后继续配置、启动、验证。仅粘贴 URL 本身不会授予 SSH、QQ 或 ChatGPT 权限；不能执行命令、没有 SSH 访问、或没有事件启动能力的助理不能自动完成整条链路。
 
@@ -33,6 +33,12 @@ sudo ./qqvps pair my-dot --confirm-owner-scan EXISTING_APP_ID
 
 - [MUSE：SSH、每分钟兜底、watcher、验收与回滚](docs/muse.md)
 - [Dots：私有 Tunnel、应用和事件订阅、验收与回滚](docs/dots.md)
+
+## QQ 图文与微信独立部署
+
+- **MUSE QQ**：[打开本人图文模式](docs/muse.md#qq-图文仅绑定本人-c2c)，每条 QQ 消息最多 4 张 PNG/JPEG 预览，与文字一起作答；默认关闭读图。
+- **Dots QQ**：[使用固定上游提供的图片与附件能力](docs/dots.md#qq-图片与附件)，限制不同，不修改已安装的插件。
+- **MUSE 微信**：[在 VPS 独立部署](docs/wechat.md)，重新扫码、验证本人、受限 SSH 和文字/图片/小文件收取；不改现有 QQ，不启用主动推送。
 
 ## 当前版本的验证范围
 
