@@ -3,7 +3,7 @@ import datetime as dt
 import hashlib,hmac,re
 from zoneinfo import ZoneInfo
 TZ=ZoneInfo('Asia/Hong_Kong')
-KINDS={'daily_gold','gold_threshold'}
+JOB_ID=re.compile(r'[a-z][a-z0-9_-]{0,63}')
 
 def bind_candidate(raw, expected_digest, now, expires):
     if now>=expires or not isinstance(raw,list) or len(raw)>1000:
@@ -24,11 +24,12 @@ def bind_candidate(raw, expected_digest, now, expires):
     return next(iter(matches)) if len(matches)==1 else None
 
 def proactive_key(kind, occurrence, now, *, no_before, max_delay=600):
-    if (kind not in KINDS or type(occurrence) is not int or not no_before<=occurrence<=now or
+    if (type(kind) is not str or not JOB_ID.fullmatch(kind) or
+        type(occurrence) is not int or not no_before<=occurrence<=now or
         now-occurrence>max_delay):
         return None
     if kind=='daily_gold':
         date=dt.datetime.fromtimestamp(occurrence,TZ)
         if (date.hour,date.minute)!=(9,49): return None
         return 'daily_gold:'+date.date().isoformat()
-    return 'gold_threshold:'+str(occurrence)
+    return f'{kind}:{occurrence}'

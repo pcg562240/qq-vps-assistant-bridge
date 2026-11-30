@@ -42,6 +42,7 @@ sudo ./wechat/wxvps status | grep -Fx 'ActiveState=inactive'
 sudo ./wechat/wxvps status | grep -Fx 'UnitFileState=disabled'
 sudo test ! -e /var/lib/muse-wechat/ilink/session.json
 sudo test ! -e /var/lib/muse-wechat/ilink/owner.json
+sudo test ! -e /etc/muse-wechat/scheduled-not-before
 # Pin this isolated listener's known local host key, not a scanned key.
 ssh-keygen -q -t ed25519 -N '' -f "$sandbox/host"
 {
@@ -74,3 +75,6 @@ printf '%s\n' "$result" | python3 -c 'import json,sys; assert json.load(sys.stdi
 rc=0
 result=$("${worker[@]}" id) || rc=$?
 [[ $rc == 64 && $result == '{"status":"denied"}' ]]
+rc=0
+result=$(printf '%s' '{"kind":"server_check","occurrence":1,"text":"fixture only"}' | "${worker[@]}" enqueue_proactive) || rc=$?
+[[ $rc == 69 && $result == '{"status":"not_enabled"}' ]]
