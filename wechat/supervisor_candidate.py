@@ -36,7 +36,6 @@ def run():
     socket_path=RUNTIME/'worker.sock'
     if socket_path.exists() or socket_path.is_symlink():
         return 78
-    opening=int((CONTROL/'scheduled-not-before').read_text())
     def database():
         return connect(ROOT/'bridge.db')
     with closing(database()) as db:
@@ -47,7 +46,8 @@ def run():
                 result=round_poll(db,lambda method,payload:invoke(UPSTREAM,ROOT/'ilink',method,payload),owner,int(time.time()),ROOT/'ilink'/'media')
                 time.sleep(10 if result!='ok' else .12)
     poller=threading.Thread(target=poll,daemon=True)
-    with Server(str(socket_path),database,active,media_root=ROOT/'ilink'/'media',no_before=opening) as server:
+    # The live gate, freshness window, and single verified owner still apply.
+    with Server(str(socket_path),database,active,media_root=ROOT/'ilink'/'media',no_before=0) as server:
         os.chmod(socket_path,0o660)
         listener=threading.Thread(target=server.serve_forever,daemon=True)
         listener.start()

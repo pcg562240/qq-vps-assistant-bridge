@@ -38,7 +38,7 @@ sudo ./qqvps pair my-dot --confirm-owner-scan EXISTING_APP_ID
 
 - **MUSE QQ**：[打开本人图文模式](docs/muse.md#qq-图文仅绑定本人-c2c)，每条 QQ 消息最多 4 张 PNG/JPEG 预览，与文字一起作答；默认关闭读图。
 - **Dots QQ**：[使用固定上游提供的图片与附件能力](docs/dots.md#qq-图片与附件)，限制不同，不修改已安装的插件。
-- **MUSE 微信**：[在 VPS 独立部署](docs/wechat.md)，重新扫码、验证本人、受限 SSH 和文字/图片/小文件收取；不改现有 QQ，不启用主动推送。
+- **MUSE 微信**：[在 VPS 独立部署](docs/wechat.md)，重新扫码、验证本人、受限 SSH 和文字/图片/小文件收取；支持给已绑定本人主动推送文字，不改现有 QQ。
 
 ## 当前版本的验证范围
 

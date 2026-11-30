@@ -10,7 +10,7 @@ Usage on Linux systemd, with sudo:
   wechat/wxvps start --confirm-old-consumer-stopped
   wechat/wxvps status
   wechat/wxvps stop
-One independent MUSE WeChat account; no QQ or proactive activation.
+One independent MUSE WeChat account; no changes to QQ or automatic task creation.
 USAGE
 }
 [[ ${1:-help} != help && ${1:-help} != --help ]] || { help; exit; }
@@ -157,8 +157,6 @@ start)
  done
  [[ ! -e $state/ilink/pair-attempt.json ]] || die 'Pairing is not complete.'
  rm -f -- "$etc/pair-until"
- # The published passive workflow never opens the proactive send path.
- flag "$etc/scheduled-not-before" 253402300799
  flag "$etc/live-enabled" enabled
  if ! systemctl enable --now "$unit"; then rm -f "$etc/live-enabled"; systemctl disable --now "$unit" || true; exit 1; fi
  for ((i=0;i<10;i++)); do
